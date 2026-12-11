@@ -126,7 +126,9 @@ usage: ./rtl838x.sh <command> [arguments]
   test-stock <image>      the same for a vendor image (Zyxel .bix, Teltonika
                           TSW2xx, HPE 1920 .bin, Netgear GS108Tv3 and
                           GS308T .bix, ALLNET ALL-SG8208M .bix), booted
-                          with a scratch flash
+                          with a scratch flash; or a full flash dump that
+                          boots through its own bootloader (the RTL8332M FE
+                          switch), booted as it is and never written
   mkflash <image> <flash> write a 16 MiB flash image with the firmware
                           installed and a U-Boot environment (in ALLNET's
                           layout for its firmware), a 32 MiB one
@@ -135,8 +137,10 @@ usage: ./rtl838x.sh <command> [arguments]
                           "imgtool.py mkflash"
   run-flash <flash> [image] [...]
                           boot what is installed in a flash image, the way the
-                          stock bootloader does, or the image given after it
-                          (HPE's, which the machine cannot boot from flash);
+                          stock bootloader does, or with the bootloader in it
+                          when it is a full dump of a board that needs its
+                          own, or the image given after it (HPE's, which the
+                          machine cannot boot from flash);
                           writes go to the file; the host's network, as with
                           run
   shell                   open a shell in the build container

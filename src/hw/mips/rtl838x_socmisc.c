@@ -40,6 +40,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/mips/rtl838x.h"
 #include "hw/ssi/ssi.h"
@@ -58,6 +59,24 @@
  * so 4 + 3 + 20 = 27 reports 128 MiB, matching the device tree's memory node.
  */
 #define RTL838X_MC_DCR_128MB    0x00430000
+
+/*
+ * Commands to the DRAM and its PHY: a mode register write (DMCR), a DTR
+ * update, ZQ calibration.  A bootloader that sets the DRAM up issues each by
+ * writing it with bit 31 set and spins, with no timeout, until the controller
+ * clears it again.  Each completes at once here.
+ */
+#define RTL838X_MC_DMCR         0x01c
+#define RTL838X_MC_DTR_CMD      0x038
+#define RTL838X_MC_ZQ_CMD       0x080
+#define RTL838X_MC_ZQ_CAL       0x094
+#define RTL838X_MC_CMD_BUSY     (1u << 31)
+
+/*
+ * The CPU's id in the top half, which a bootloader picks its DRAM PHY
+ * settings by; the same id CHIP_INFO reports.  Zero unless the board says.
+ */
+#define RTL838X_MC_CPU_ID       0x0fc
 
 /* SPI-NOR controller, relative to 0x18001000. */
 #define RTL838X_SPI_SFCR        0x200
@@ -79,6 +98,7 @@ struct RTL838xSocMiscState {
     MemoryRegion flash_window;
     SSIBus *spi;
     qemu_irq spi_cs;
+    uint32_t cpu_id;
     uint32_t regs[RTL838X_SOCMISC_SIZE / 4];
 };
 
@@ -132,7 +152,14 @@ static void rtl838x_socmisc_write(void *opaque, hwaddr addr, uint64_t val,
     switch (addr) {
     case RTL838X_MC_MCR:
     case RTL838X_MC_DCR:
+    case RTL838X_MC_CPU_ID:
         /* Read-only to the guest: the board decides how much DRAM there is. */
+        break;
+    case RTL838X_MC_DMCR:
+    case RTL838X_MC_DTR_CMD:
+    case RTL838X_MC_ZQ_CMD:
+    case RTL838X_MC_ZQ_CAL:
+        s->regs[addr / 4] = val & ~RTL838X_MC_CMD_BUSY;
         break;
     case RTL838X_SPI_SFCSR:
         s->regs[addr / 4] = val;
@@ -216,6 +243,7 @@ static void rtl838x_socmisc_reset(DeviceState *dev)
 
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[RTL838X_MC_DCR / 4] = RTL838X_MC_DCR_128MB;
+    s->regs[RTL838X_MC_CPU_ID / 4] = s->cpu_id;
     /* Both chips deselected. */
     s->regs[RTL838X_SPI_SFCSR / 4] = RTL838X_SPI_SFCSR_CSB0 | (1u << 30);
     qemu_set_irq(s->spi_cs, 1);
@@ -247,11 +275,16 @@ static const VMStateDescription vmstate_rtl838x_socmisc = {
     }
 };
 
+static const Property rtl838x_socmisc_properties[] = {
+    DEFINE_PROP_UINT32("cpu-id", RTL838xSocMiscState, cpu_id, 0),
+};
+
 static void rtl838x_socmisc_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->vmsd = &vmstate_rtl838x_socmisc;
+    device_class_set_props(dc, rtl838x_socmisc_properties);
     device_class_set_legacy_reset(dc, rtl838x_socmisc_reset);
 }
 

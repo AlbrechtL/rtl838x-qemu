@@ -11,7 +11,8 @@ Zyxel GS1900-8 image in `images/`, booted unmodified.
 Zyxel's own firmware for the GS1900-8, Teltonika's RutOS for the TSW2xx,
 HPE's Comware for the 1920-8G, Netgear's firmware for the GS108Tv3 and the
 GS308T, ALLNET's for the ALL-SG8208M and EnGenius's for the EGS7228P and
-EWS2910P all run;
+EWS2910P all run, and so does a full flash dump of an RTL8332M Fast Ethernet
+switch, its own bootloader included;
 see [Tested firmware](#tested-firmware) for exactly which.
 
 Current state: the machine boots the stock firmware to an OpenWrt shell, DSA
@@ -67,6 +68,9 @@ no kernel oops or unhandled faults       PASS
 * [EnGenius firmware](#engenius-firmware)
   * [What the Senao boards needed](#what-the-senao-boards-needed)
   * [Other Senao-built firmware](#other-senao-built-firmware)
+* [RTL8332M FE switch](#rtl8332m-fe-switch)
+  * [What the RTL8332M FE switch needed](#what-the-rtl8332m-fe-switch-needed)
+  * [What the RTL8332M FE switch lacks](#what-the-rtl8332m-fe-switch-lacks)
 * [How the image boots](#how-the-image-boots)
 * [What is modelled](#what-is-modelled)
 * [How the data path works](#how-the-data-path-works)
@@ -90,12 +94,15 @@ no kernel oops or unhandled faults       PASS
 | ALLNET 2.2.1.2959 ([download](https://www.allnet.de/ftp-downloads/allnet/switches/all-sg8208m/all-sg8208m-version_2.2.1_vmlinux.bix.zip)) | ALLNET ALL-SG8208M | RTL8380M | In the emulator, by `./rtl838x.sh test-stock`; see [ALLNET firmware](#allnet-firmware) |
 | EnGenius EGS7228P 1.00.08 ([download](https://www.engeniustech.com/wp_firmware/EGS7228P%20FWv1.00.08.zip)) | EnGenius EGS7228P | RTL8382M | In the emulator, to its CLI; see [EnGenius firmware](#engenius-firmware) |
 | EnGenius EWS2910P 1.07.34 ([download](https://www.engeniustech.com/wp_firmware/EWS2910P.zip)) | EnGenius EWS2910P | RTL8380M | In the emulator, to its CLI; see [EnGenius firmware](#engenius-firmware) |
+| A full 16 MiB flash dump: Realtek preloader, U-Boot 2011.12 and a bare-metal Realtek-SDK firmware (not a download) | an 8-port RTL8332M Fast Ethernet switch | RTL8332M | In the emulator, by `./rtl838x.sh test-stock`; see [RTL8332M FE switch](#rtl8332m-fe-switch) |
 
 Whatever an image was built for, the machine identifies itself as an RTL8380M
 and has the GS1900-8's eight ports and 16 MiB flash, except for HPE's
 firmware, which makes it a 1920-8G with a 32 MiB flash, Netgear's, which
 makes it a GS108Tv3 or a GS308T, with a 32 MiB flash too, and EnGenius's,
-which makes it a Senao board with a 32 MiB flash and an RTL8231 expander.
+which makes it a Senao board with a 32 MiB flash and an RTL8231 expander,
+and the RTL8332M FE switch's flash dump, which makes it that switch: an
+RTL8332M with 10/100 PHYs and an RTL8231, started from its own bootloader.
 Images for other RTL838x boards may work as well, as long as their device
 tree asks for nothing more;
 the TSW2xx's two SFP cages are there only as far as its device tree says so,
@@ -118,7 +125,8 @@ Other commands: `run-log` (adds `-d unimp,guest_errors` into `out/qemu.log`),
 firmware image), `mkflash`, `run-flash` and `test-stock` (for the
 [Zyxel](#zyxel-firmware), [Teltonika](#teltonika-firmware),
 [HPE](#hpe-firmware), [Netgear](#netgear-firmware) and
-[ALLNET](#allnet-firmware) firmware),
+[ALLNET](#allnet-firmware) firmware, and the
+[RTL8332M FE switch](#rtl8332m-fe-switch)'s flash dump),
 `clean`, `distclean`, `help`.
 
 `run`, `run-log`, `test`, `info` and `dts` take the image as their first
@@ -199,7 +207,9 @@ with `bootpartition=0`: it loads the uImage at `0x260000`, the start of the
 first image slot, and starts it -- or, with nothing there, the one at
 `0xa0000`, where the TSW2xx keeps its firmware, the one at `0x300000`,
 where the GS108Tv3 does, or the one at `0x2a0000`, where the ALL-SG8208M
-does. It does so on every reset, so
+does. A flash whose firmware needs its own bootloader underneath, as the
+[RTL8332M FE switch](#rtl8332m-fe-switch)'s does, is started at the reset
+vector instead, and that bootloader loads it. It does so on every reset, so
 after an upgrade the reboot starts the new firmware. With `-kernel`, the
 kernel is booted instead, on every reset too, and the flash is just there to
 be installed to -- the way a TFTP-booted initramfs installs a firmware on the
@@ -1062,6 +1072,159 @@ reach a usable CLI, and are not in [Tested firmware](#tested-firmware):
   `rtcore`) for want of the board data its SDK expects from an EEPROM
   partition at `0xff0000`, which has not been synthesised.
 
+## RTL8332M FE switch
+
+An industrial switch with eight 10/100 copper ports, built on the RTL8332M,
+the Fast Ethernet member of the RTL838x family, with 128 MiB of DRAM, a
+16 MiB flash and an RTL8231 expander. Its firmware is unlike every other one
+here: no operating system at all, but a single bare-metal program on
+Realtek's SDK, with a TCP/IP stack, a CLI and a web server of its own, built
+as a U-Boot *standalone application*. U-Boot's `bootm` unpacks it to
+`0x80000000` and calls it, and it keeps calling back into what lies below:
+the preloader's UART, clock and cache routines, through a table of function
+pointers the preloader leaves in on-chip SRAM; U-Boot's SPI-NOR driver,
+through the same table; and U-Boot's `getenv`. So for this switch the
+machine does not stand in for the bootloader. It starts the CPU at the reset
+vector and runs the switch's own preloader and U-Boot, which load the
+firmware as they do on the switch.
+
+What was tested is a full dump of one switch's flash, not a download, and it
+is not in this repository. The flash is the dump as it is:
+
+```sh
+cp flash.bin scratch.bin        # run-flash writes to the file
+./rtl838x.sh run-flash scratch.bin \
+    -nic user,net=192.168.10.0/24,host=192.168.10.66,hostfwd=tcp::8080-192.168.10.1:80
+```
+
+The machine knows such a dump by what is in its first image slot, at
+`0x300000`: a uImage of type "standalone", in a flash that is not erased at
+its start. It then builds the switch: an RTL8332M with 10/100 PHYs and an
+RTL8231, and the flash an MX25L12805D, whose JEDEC ID is the fitted chip's.
+The preloader's console is off in its own parameters, so U-Boot has the
+first word, as on the switch; the console is at the CLI's login about a
+minute later:
+
+```
+U-Boot 2011.12.(3.6.9.55156) (Jul 29 2024 - 11:38:54)
+
+Board: RTL838x CPU:500MHz LXB:200MHz MEM:300MHz
+DRAM:  128 MB
+SPI-F: 1x16 MB
+Loading 65536B env. variables from offset 0xe0000
+...
+## Booting image from partition ... 0
+## Booting kernel from Legacy Image at 81000000 ...
+   Image Type:   MIPS U-Boot Standalone Program (gzip compressed)
+   Load Address: 80000000
+   Uncompressing Standalone Program ... OK
+...
+RTK Driver Module Initialize
+  MAC probe (unit 0)
+    Chip 8332 (found)
+...
+ $$$ Check User Configuration File...O.K !!!
+ $$$ Switch Engine Initialize...O.K !!!
+ $$$ User Configuration Initialize...O.K !!!
+ $$$ Protocol Initialize...O.K !!!
+...
+Username: admin
+Password: *****
+switch>enable
+switch#show interface status
+                               Speed    Flow
+Port    Type     Link State    Duplex   Ctrl Security
+-----------------------------------------------------------
+P1      100TX    Up   Enable   100/FULL OFF  OFF
+P2      100TX    Down Enable   N/A      N/A  OFF
+...
+```
+
+The factory account is `admin` / `admin`, and `enable` gives the privileged
+CLI. The switch keeps a fixed address, 192.168.10.1, so the user network
+above is renumbered to put the host at 192.168.10.66 and forward
+<http://localhost:8080> to the web interface. A configuration change lasts
+only until `write memory`, which saves it to the flash through U-Boot's
+driver.
+
+`test-stock` recognises the dump and runs `tests/test_rtl8332m.py`, with
+`snapshot=on`, so the dump itself is never written:
+
+```
+$ ./rtl838x.sh test-stock flash.bin
+the preloader starts U-Boot              PASS
+U-Boot finds 128 MB and a 16 MB flash    PASS
+U-Boot boots the first image slot        PASS
+it is a standalone program               PASS
+the SDK finds an RTL8332                 PASS
+logs in with the factory account         PASS
+every start-up stage reports O.K         PASS
+the address is the factory one           PASS
+the three cabled ports are up at 100 Mb/s PASS
+the uncabled ports are down              PASS
+the switch answers an arp for its address PASS
+the switch answers a ping on port 1      PASS
+port 1 to port 2 is switched in hardware PASS
+a frame is not reflected to its source   PASS
+the web interface answers                PASS
+the configuration is saved to flash      PASS
+the configuration survives a power cycle PASS
+no SDK errors or failures                PASS
+```
+
+### What the RTL8332M FE switch needed
+
+* **The reset vector.** The flash's first 4 MiB are at `0x1fc00000` too, as
+  on the chip, through the controller's window onto it. TCG runs that code
+  one load at a time, which is slow but only lasts the few hundred
+  instructions until the preloader copies itself into SRAM. The machine then
+  leaves the CPU where reset put it, and hands over no registers.
+* **The preloader's DRAM set-up completes.** It starts the PLLs and waits for
+  their ready bits in `0xbb000fc0`. It issues DRAM commands (mode registers
+  at `0xb800101c`, then `0x1038`, `0x1080` and ZQ calibration at `0x1094`) by
+  setting bit 31 and waits for the controller to clear it. A ZQ calibration
+  that never finishes has it reset the chip and try again, forever, in
+  silence. All of them finish at once now.
+* **The CPU's ID in the memory controller.** The preloader picks its DRAM PHY
+  settings by the ID in the top half of `0xb80010fc`, `0x6275` on this chip.
+* **An RTL8332M.** `MODEL_NAME_INFO` and `CHIP_INFO` are switch properties
+  now. U-Boot and the SDK say `Chip 8332`, and the SDK's hardware profile
+  is for that chip.
+* **Fast Ethernet PHYs.** The SDK reads the PHYs' abilities back before it
+  sets them, and refuses (`0xF00D`) any set that includes 1000 Mb/s on a
+  port its profile calls Fast Ethernet. That was every port, eight times
+  over, with gigabit PHYs. The `fe-phys` switch property gives them a 10/100
+  register file with no gigabit registers, and the MACs report 100 Mb/s.
+* **The PHY patch window opens.** Before it patches an internal PHY, the SDK
+  asks for the patch window and waits for bit 6 of page `0xb80`, register 16;
+  without it, it reports `port N patch ready fail` for every port.
+* **Frames of 60 to 63 bytes.** The DMA model padded every transmitted frame
+  with no FCS room up to 60 bytes, and for one already 60 bytes or longer
+  padded by a negative length. That crashed QEMU at the first web request:
+  the firmware's TCP stack sends its SYN-ACK as such a frame. Those frames
+  now go out as they are.
+* **The board's inputs.** The firmware reads its two power inputs from the
+  RTL8231, so all its pins read high, and it polls its reset button on GPIO
+  line B6, active low, so that line is pulled up.
+
+OpenWrt passes its tests as before.
+
+### What the RTL8332M FE switch lacks
+
+* The dump's SYSINFO block has no product ID. The firmware says so on every
+  boot and carries on, as it would on the switch the dump came from.
+* The firmware toggles GPIO line A1 all the time, which looks like an
+  external watchdog being kicked. There is none here, so a firmware that
+  stopped kicking would not be reset.
+* The LEDs and the fault relay on the RTL8231 drive nothing, and the ATECC608
+  secure element on its bit-banged I2C bus is not there; only a debug
+  command uses it.
+* Port counters read zero, as they do under OpenWrt.
+* Untested: firmware upgrade into the second image slot, which U-Boot's
+  `boota` would then pick, SSH, SNMP, Modbus TCP, the ring protocols and
+  spanning tree against another switch, VLANs beyond the default one, and
+  the web interface past its first page.
+
 ## How the image boots
 
 `images/…-initramfs-kernel.bin` is not a plain kernel. `./rtl838x.sh info` breaks
@@ -1096,12 +1259,12 @@ time by `scripts/sync.sh`.
 |---|---|---|
 | Interrupt controller | `0x18003000` | 32 sources onto 5 outputs, wired to MIPS IP2..IP6 |
 | Otto timer | `0x18003100` | Five count-up timers; clocksource *and* clockevent |
-| Memory controller | `0x18001000` | Reports 128 MiB to both rt-loader and the kernel |
-| SPI-NOR controller | `0x18001200` | 16 MiB MX25L12855E on chip select 0, see [Flash](#flash), or 32 MiB for HPE's and Netgear's firmware; memory-mapped at `0x14000000` |
+| Memory controller | `0x18001000` | Reports 128 MiB to both rt-loader and the kernel; completes the DRAM commands a bootloader issues |
+| SPI-NOR controller | `0x18001200` | 16 MiB MX25L12855E on chip select 0, see [Flash](#flash), or 32 MiB for HPE's and Netgear's firmware; memory-mapped at `0x14000000`, and its first 4 MiB again at the reset vector, `0x1fc00000` |
 | UART | `0x18002000` | 16550, reg-shift 2 |
 | Watchdog | `0x18003150` | Two phase, resets the machine so `reboot` works |
 | GPIO | `0x18003500` | 24 lines; inputs pulled up on the TSW2xx; an RTL8231 expander on two of them on the Netgear boards and the ALL-SG8208M |
-| Switch core | `0x1b000000` | SoC ID, PLLs, thermal, table engine, MDIO, 8 PHYs |
+| Switch core | `0x1b000000` | SoC ID (an RTL8380M, or an RTL8332M), PLLs, thermal, table engine, MDIO, 8 PHYs (gigabit, or 10/100) |
 | CPU-port DMA | `0x1b009f00` | Two rings each way, 32-byte descriptors, 20-byte CPU tag |
 | Forwarding | `0x1b000000` | FDB, VLANs, spanning tree, isolation, flooding, RMA traps |
 | Ports | — | Eight `rtl838x-port` NICs, one per front-panel port |
@@ -1203,7 +1366,9 @@ guest sees through the PHY is the backend's.
   is absent, and with it the reset button and the system LED.
 * The machine loads only the first image slot, at `0x260000`, `0xa0000`,
   `0x300000` or `0x2a0000`; `bootpartition` in the U-Boot environment is not consulted. HPE's
-  BootWare is not emulated at all.
+  BootWare is not emulated at all. Only a flash that carries its own
+  bootloader, such as the RTL8332M FE switch's, boots whichever slot that
+  bootloader picks.
 * There are no ACLs: the rules are stored, but nothing matches against them,
   so nothing is trapped, redirected or dropped by one.
 * Migration saves the register window, the PHYs and the ring cursors, but not
@@ -1232,6 +1397,8 @@ tests/test_hpe.py   the same for HPE's firmware, which test_stock.py hands it
 tests/test_netgear.py the same for Netgear's firmware (GS108Tv3 and GS308T),
                     which test_stock.py
                     hands it
+tests/test_rtl8332m.py the same for the RTL8332M FE switch's flash dump,
+                    which test_stock.py hands it
 qemu/               submodule, pinned to v11.1.1
 ```
 

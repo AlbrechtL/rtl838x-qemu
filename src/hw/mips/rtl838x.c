@@ -23,6 +23,12 @@
  * would load, given to -kernel; that file is what tells the machine it is an
  * HPE 1920-8G, with that board's flash chip and straps.
  *
+ * The one exception to "no firmware to emulate" is a flash that carries its
+ * own bootloader and needs it, as the RTL8332M FE switch's does: its
+ * firmware is a U-Boot standalone application that keeps calling back into
+ * the preloader and U-Boot below it.  That flash is booted as the chip boots
+ * it, from the reset vector, where its first 4 MiB are mapped.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -82,6 +88,7 @@
 #define UIMAGE_COMP_NONE    0
 #define UIMAGE_COMP_GZIP    1
 #define UIMAGE_COMP_LZMA    3
+#define UIMAGE_TYPE_STANDALONE 1
 /* Room to unpack a payload into; the kernels here are all under 8 MiB. */
 #define UIMAGE_UNPACK_MAX   (32 * MiB)
 
@@ -154,6 +161,7 @@ typedef struct ResetData {
     BlockBackend *flash;    /* boot from here, when there is no -kernel */
     const char *cmdline;    /* -append, handed over as U-Boot does */
     hwaddr args;            /* where its argv goes */
+    bool bootloader;        /* the flash's own bootloader runs: hand over nothing */
 } ResetData;
 
 static uint64_t rtl838x_load_flash(BlockBackend *blk, Error **errp);
@@ -223,6 +231,10 @@ static void main_cpu_reset(void *opaque)
      * alone took over ten seconds after a reboot.
      */
     queue_tb_flush(CPU(s->cpu));
+    if (s->bootloader) {
+        /* The CPU starts at its reset vector, in the flash, as it does. */
+        return;
+    }
     env->active_tc.PC = s->vector & ~(target_ulong)1;
 
     /*
@@ -296,6 +308,23 @@ static bool rtl838x_is_uimage(const uint8_t *hdr)
     memcpy(copy, hdr, sizeof(copy));
     memset(copy + 4, 0, 4);
     return crc32(0, copy, sizeof(copy)) == be32_at(hdr + 4);
+}
+
+/*
+ * Whether the flash boots by itself: the firmware it holds is a U-Boot
+ * standalone application, which runs on top of its bootloader and calls back
+ * into it -- so that bootloader has to be there and run -- and the start of
+ * the flash is not erased.  The images mkflash writes hold kernels and at
+ * most a version string where the bootloader goes, and never qualify.
+ */
+static bool rtl838x_flash_has_bootloader(BlockBackend *blk,
+                                         const uint8_t hdr[UIMAGE_HEADER_SIZE])
+{
+    uint8_t first[4];
+
+    return hdr[30] == UIMAGE_TYPE_STANDALONE &&
+           blk_pread(blk, 0, sizeof(first), first, 0) >= 0 &&
+           be32_at(first) != 0xffffffff;
 }
 
 /*
@@ -740,6 +769,7 @@ static void rtl838x_init(MachineState *machine)
     uint64_t netgear = 0;           /* the RTL8231's straps, for Netgear's */
     bool allnet = false;
     bool senao = false;             /* an EnGenius / Open Mesh board */
+    bool rtl8332m = false;          /* the RTL8332M FE switch, own bootloader */
     uint32_t flash_slot = 0;
     MACAddr mac;
     MIPSCPU *cpu;
@@ -786,6 +816,8 @@ static void rtl838x_init(MachineState *machine)
             netgear = rtl838x_netgear_straps(be32_at(hdr));
             allnet = flash_slot == RTL838X_FLASH_FIRMWARE_ALLNET;
             senao = flash_slot == RTL838X_FLASH_FIRMWARE_SENAO;
+            rtl8332m = rtl838x_flash_has_bootloader(
+                blk_by_legacy_dinfo(flash_dinfo), hdr);
         }
     }
 
@@ -835,9 +867,25 @@ static void rtl838x_init(MachineState *machine)
     }
 
     dev = qdev_new(TYPE_RTL838X_SOCMISC);
+    if (rtl8332m) {
+        qdev_prop_set_uint32(dev, "cpu-id", RTL838X_CPU_ID_RTL8332M);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, RTL838X_MC_BASE);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, RTL838X_FLASH_WINDOW);
+    /*
+     * And the start of it at the reset vector.  Code runs from there only
+     * until a bootloader has copied itself somewhere faster; TCG executes
+     * it a load at a time, through the flash window.
+     */
+    {
+        MemoryRegion *boot = g_new(MemoryRegion, 1);
+
+        memory_region_init_alias(boot, NULL, "rtl838x.boot-window",
+                                 sysbus_mmio_get_region(SYS_BUS_DEVICE(dev), 1),
+                                 0, RTL838X_BOOT_WINDOW_SIZE);
+        memory_region_add_subregion(sysmem, RTL838X_BOOT_WINDOW, boot);
+    }
 
     /*
      * The SPI-NOR flash on chip select 0 of the controller in that window,
@@ -845,6 +893,7 @@ static void rtl838x_init(MachineState *machine)
      */
     flash_model = rms->flash_model ? rms->flash_model
                 : hpe || netgear || senao ? RTL838X_FLASH_TYPE_32M
+                : rtl8332m ? RTL838X_FLASH_TYPE_RTL8332M
                 : RTL838X_FLASH_TYPE;
     if (!object_class_by_name(flash_model)) {
         error_report("flash-model '%s' is not a flash chip QEMU models",
@@ -909,6 +958,15 @@ static void rtl838x_init(MachineState *machine)
          */
         qdev_prop_set_bit(dev, "rtl8231", true);
     }
+    if (rtl8332m) {
+        /*
+         * The RTL8332M FE switch reads its two power inputs off an RTL8231,
+         * and polls its reset button on line B6, active low.
+         */
+        qdev_prop_set_uint32(dev, "pull-ups", RTL838X_GPIO_RTL8332M_PULLUPS);
+        qdev_prop_set_bit(dev, "rtl8231", true);
+        qdev_prop_set_uint64(dev, "rtl8231-straps", RTL838X_RTL8231_ALLNET);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, RTL838X_GPIO_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
@@ -943,6 +1001,11 @@ static void rtl838x_init(MachineState *machine)
     }
     if (hpe || netgear || senao) {
         qdev_prop_set_bit(dev, "flash-4byte", true);
+    }
+    if (rtl8332m) {
+        qdev_prop_set_uint32(dev, "model-name-info", RTL838X_MODEL_RTL8332M);
+        qdev_prop_set_uint32(dev, "chip-info", RTL838X_CHIP_INFO_RTL8332M);
+        qdev_prop_set_bit(dev, "fe-phys", true);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, RTL838X_SW_BASE);
@@ -1007,6 +1070,9 @@ static void rtl838x_init(MachineState *machine)
 
     if (machine->kernel_filename) {
         reset_info->vector = rtl838x_load_kernel(machine, kernel, kernel_len);
+    } else if (rtl8332m) {
+        /* Its bootloader loads the firmware, from the flash, every reset. */
+        reset_info->bootloader = true;
     } else if (flash_dinfo) {
         reset_info->flash = blk_by_legacy_dinfo(flash_dinfo);
         /* Fail now rather than at the first reset, with no output. */

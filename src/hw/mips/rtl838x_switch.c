@@ -89,6 +89,13 @@
 #define SW_PLL_LXB_CTRL1        0x0fd4
 #define SW_PLL_MEM_CTRL0        0x0fdc
 #define SW_PLL_MEM_CTRL1        0x0fe0
+/*
+ * The PLLs' global control.  A bootloader that sets the PLLs itself starts
+ * each one with its enable bit and spins, with no timeout, until its ready
+ * bit (8 + the PLL's number) is set.  They lock at once here.
+ */
+#define SW_PLL_GLB_CTRL         0x0fc0
+#define SW_PLL_GLB_READY        0x00000700
 
 /*
  * HPE's Comware reads a revision from bits 5:1 of this register and takes
@@ -147,6 +154,8 @@
  */
 #define SW_MAC_LINK_STS         0xa188
 #define SW_MAC_LINK_SPD_STS     0xa190  /* two bits per port, 2 = 1000 Mb/s */
+#define SW_SPD_100M             1
+#define SW_SPD_1000M            2
 #define SW_MAC_LINK_DUP_STS     0xa19c  /* one bit per port, set = full */
 #define SW_IMR_GLB              0x1100
 #define SW_IMR_PORT_LINK_CHG    0x1104
@@ -189,11 +198,22 @@
 #define MII_BMSR                1
 #define MII_ADVERTISE           4
 #define MII_LPA                 5
+#define MII_CTRL1000            9
 #define MII_STAT1000            10
 
 #define BMCR_RESET              (1u << 15)
 #define BMCR_PDOWN              (1u << 11)
 #define BMCR_ANRESTART          (1u << 9)
+
+/*
+ * Before Realtek's SDK patches an internal PHY it asks for the patch
+ * window (page 0xb82, register 16) and waits up to 100 ms for this to say
+ * it is open; it then reports the port as failed and goes on.  It is
+ * always open here.
+ */
+#define PHY_PATCH_STS_PAGE      0xb80
+#define PHY_PATCH_STS_REG       16
+#define PHY_PATCH_READY         (1u << 6)
 
 #define BMSR_LSTATUS            (1u << 2)
 #define BMSR_ANEGCOMPLETE       (1u << 5)
@@ -269,6 +289,20 @@ static void rtl838x_phy_reset_one(RTL838xSwitchState *s, unsigned port)
     p[9]  = 0x0200;     /* CTRL1000: advertise 1000FD */
     p[10] = 0x0800;     /* STAT1000: link partner is 1000FD capable */
     p[15] = 0x2000;     /* ESTATUS: 1000BASE-T full duplex */
+
+    /*
+     * An RTL8332M's internal PHYs are Fast Ethernet: 100 Mb/s full duplex,
+     * and no gigabit registers at all.  Realtek's SDK reads the abilities
+     * back from them and refuses to set any that include 1000 Mb/s on a
+     * port its hardware profile calls Fast Ethernet.
+     */
+    if (s->fe_phys) {
+        p[0]  = 0x3100; /* BMCR: 100 Mb/s, full duplex, autoneg enabled */
+        p[1]  = 0x786d; /* BMSR: as above, no extended status */
+        p[9]  = 0;
+        p[10] = 0;
+        p[15] = 0;
+    }
 }
 
 static void rtl838x_phy_reset(RTL838xSwitchState *s)
@@ -286,6 +320,9 @@ static uint16_t rtl838x_phy_read(RTL838xSwitchState *s, unsigned port,
 
     if (port < RTL838X_SW_PORT_FIRST || port > RTL838X_SW_PORT_LAST) {
         return 0xffff;  /* nothing answers: reads as an idle MDIO bus */
+    }
+    if (page == PHY_PATCH_STS_PAGE && reg == PHY_PATCH_STS_REG) {
+        return PHY_PATCH_READY;
     }
     if (page != 0) {
         return 0;       /* vendor pages exist but hold nothing interesting */
@@ -307,16 +344,17 @@ static uint16_t rtl838x_phy_read(RTL838xSwitchState *s, unsigned port,
 }
 
 /* Registers the link partner and our own status own; writes are ignored. */
-static bool rtl838x_phy_reg_ro(unsigned reg)
+static bool rtl838x_phy_reg_ro(RTL838xSwitchState *s, unsigned reg)
 {
     return reg == MII_BMSR || reg == 2 || reg == 3 || reg == MII_LPA ||
-           reg == MII_STAT1000 || reg == 15;
+           reg == MII_STAT1000 || reg == 15 ||
+           (s->fe_phys && reg == MII_CTRL1000);
 }
 
 static void rtl838x_phy_write(RTL838xSwitchState *s, uint32_t port_mask,
                               unsigned page, unsigned reg, uint16_t val)
 {
-    if (page != 0 || rtl838x_phy_reg_ro(reg)) {
+    if (page != 0 || rtl838x_phy_reg_ro(s, reg)) {
         return;
     }
 
@@ -548,6 +586,8 @@ static uint64_t rtl838x_switch_read(void *opaque, hwaddr addr, unsigned size)
     uint32_t val;
 
     switch (addr) {
+    case SW_PLL_GLB_CTRL:
+        return s->regs[addr / 4] | SW_PLL_GLB_READY;
     case SW_MAC_LINK_STS:
         return rtl838x_switch_link_mask(s);
     case SW_MAC_LINK_DUP_STS:
@@ -555,15 +595,17 @@ static uint64_t rtl838x_switch_read(void *opaque, hwaddr addr, unsigned size)
     case SW_MAC_LINK_SPD_STS: {
         /*
          * What the MACs resolved the links to, which is what the PHYs say
-         * they negotiated: 1000 Mb/s, full duplex.  Only ports 0..15 fit in
-         * this register, and the front panel is within them.  The Linux
-         * driver learns this from the PHYs; the vendor SDK asks here.
+         * they negotiated: 1000 Mb/s, or 100 with Fast Ethernet PHYs, full
+         * duplex.  Only ports 0..15 fit in this register, and the front
+         * panel is within them.  The Linux driver learns this from the
+         * PHYs; the vendor SDK asks here.
          */
         uint32_t up = rtl838x_switch_link_mask(s), spd = 0;
+        uint32_t speed = s->fe_phys ? SW_SPD_100M : SW_SPD_1000M;
 
         for (unsigned p = 0; p < 16; p++) {
             if (up & (1u << p)) {
-                spd |= 2u << (2 * p);
+                spd |= speed << (2 * p);
             }
         }
         return spd;
@@ -588,8 +630,7 @@ static void rtl838x_switch_write(void *opaque, hwaddr addr, uint64_t val,
     switch (addr) {
     case SW_CHIP_INFO:
         /* Reads only return anything after the magic unlock value. */
-        s->regs[addr / 4] = (val == SW_CHIP_INFO_UNLOCK) ? SW_CHIP_INFO_VALUE
-                                                         : val;
+        s->regs[addr / 4] = (val == SW_CHIP_INFO_UNLOCK) ? s->chip_info : val;
         return;
 
     case SW_RST_GLB_CTRL_0:
@@ -716,8 +757,8 @@ static void rtl838x_switch_reset(DeviceState *dev)
 
     memset(s->regs, 0, sizeof(s->regs));
 
-    s->regs[SW_MODEL_NAME_INFO / 4] = SW_MODEL_RTL8380M;
-    s->regs[SW_CHIP_INFO / 4] = SW_CHIP_INFO_VALUE;
+    s->regs[SW_MODEL_NAME_INFO / 4] = s->model_name_info;
+    s->regs[SW_CHIP_INFO / 4] = s->chip_info;
     s->regs[SW_EXT_VERSION / 4] = 0;
 
     s->regs[SW_PLL_CPU_CTRL0 / 4] = 0x00004748;
@@ -870,6 +911,13 @@ static const Property rtl838x_switch_properties[] = {
     DEFINE_PROP_MACADDR("macaddr", RTL838xSwitchState, macaddr),
     DEFINE_PROP_UINT32("int-mode-ctrl", RTL838xSwitchState, int_mode_ctrl, 0),
     DEFINE_PROP_BOOL("flash-4byte", RTL838xSwitchState, flash_4byte, false),
+    /* Which chip of the family this is; an RTL8380M unless the board says. */
+    DEFINE_PROP_UINT32("model-name-info", RTL838xSwitchState, model_name_info,
+                       SW_MODEL_RTL8380M),
+    DEFINE_PROP_UINT32("chip-info", RTL838xSwitchState, chip_info,
+                       SW_CHIP_INFO_VALUE),
+    /* 10/100 PHYs on the front panel, as an RTL8332M has, not gigabit ones. */
+    DEFINE_PROP_BOOL("fe-phys", RTL838xSwitchState, fe_phys, false),
     DEFINE_PROP_LINK("gpio", RTL838xSwitchState, gpio, TYPE_RTL838X_GPIO,
                      RTL838xGpioState *),
 };

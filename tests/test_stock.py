@@ -11,7 +11,8 @@ is started without -kernel.  Everything after that goes through the vendor
 CLI on the serial console and through the front-panel ports.  Run it through
 "./rtl838x.sh test-stock <image.bix>", which supplies the container.
 Teltonika's firmware is handed on to test_tsw.py, HPE's to test_hpe.py,
-Netgear's to test_netgear.py.
+Netgear's to test_netgear.py, and a full flash dump that boots through its
+own bootloader, as the RTL8332M FE switch's does, to test_rtl8332m.py.
 """
 
 import argparse
@@ -94,6 +95,11 @@ def main():
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+
+    with open(args.image, "rb") as f:
+        if imgtool.is_bootloader_dump(f.read()):
+            import test_rtl8332m
+            return test_rtl8332m.run(args)
 
     image = imgtool.load(args.image)
     if image.is_tsw():

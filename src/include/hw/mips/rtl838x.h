@@ -55,6 +55,7 @@
  */
 #define RTL838X_FLASH_TYPE      "mx25l12855e"
 #define RTL838X_FLASH_TYPE_32M  "mx25l25635e"   /* the HPE 1920's, GS108Tv3's */
+#define RTL838X_FLASH_TYPE_RTL8332M "mx25l12805d" /* c2 20 18, as an MX25L12835F */
 #define RTL838X_FLASH_FIRMWARE  0x260000
 #define RTL838X_FLASH_FIRMWARE_TSW 0x0a0000
 #define RTL838X_FLASH_FIRMWARE_NETGEAR 0x300000
@@ -62,6 +63,12 @@
 #define RTL838X_FLASH_FIRMWARE_SENAO 0x5a0000   /* EnGenius, Open Mesh/Datto */
 /* The SPI controller's window onto the flash, 0xb4000000 through KSEG1. */
 #define RTL838X_FLASH_WINDOW    0x14000000
+/*
+ * The flash's first 4 MiB again where the CPU comes out of reset, 0xbfc00000
+ * through KSEG1: what a board that boots its own bootloader runs first.
+ */
+#define RTL838X_BOOT_WINDOW     0x1fc00000
+#define RTL838X_BOOT_WINDOW_SIZE 0x00400000
 
 /* SoC interrupt numbers, as used by the device tree. */
 #define RTL838X_IRQ_TIMER4      15
@@ -117,6 +124,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(RTL838xGpioState, RTL838X_GPIO)
 #define RTL838X_GPIO_TSW_PULLUPS 0xffffffffu
 /* The GS108Tv3's reset button, line 0 (A0), active low. */
 #define RTL838X_GPIO_GS108TV3_PULLUPS (1u << 24)
+/* The RTL8332M FE switch's reset button, line 14 (B6), active low. */
+#define RTL838X_GPIO_RTL8332M_PULLUPS (1u << 22)
 /*
  * What the GS108Tv3's RTL8231 pins read as inputs: high, as pulled up,
  * but for the board ID Netgear's firmware reads its model from.  Pins
@@ -132,6 +141,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(RTL838xGpioState, RTL838X_GPIO)
  * from pin 3, and restores its factory defaults when that reads low.
  */
 #define RTL838X_RTL8231_ALLNET 0x1fffffffffull
+
+/*
+ * The RTL8332M: MODEL_NAME_INFO's id and suffix letter, as for the RTL8380M,
+ * and CHIP_INFO's revision and CPU id.
+ */
+#define RTL838X_MODEL_RTL8332M      0x83326800
+#define RTL838X_CHIP_INFO_RTL8332M  0x00026275
+#define RTL838X_CPU_ID_RTL8332M     0x62750000  /* memory controller's 0xfc */
 
 /* Watchdog. */
 #define TYPE_RTL838X_WDT "rtl838x-wdt"
@@ -205,6 +222,11 @@ struct RTL838xSwitchState {
     /* Pin straps: what is behind the SerDes, how the flash is addressed. */
     uint32_t int_mode_ctrl;
     bool flash_4byte;
+
+    /* Chip identity: MODEL_NAME_INFO, and CHIP_INFO once unlocked. */
+    uint32_t model_name_info;
+    uint32_t chip_info;
+    bool fe_phys;       /* Fast Ethernet PHYs rather than gigabit ones */
 
     uint32_t *table[RTL838X_SW_TABLE_WINDOWS][RTL838X_SW_TABLES_PER_WINDOW];
 

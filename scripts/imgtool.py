@@ -88,6 +88,25 @@ SENAO_BDINFO = 0x80000
 SENAO_SYSINFO = 0x90000
 SENAO_FIRMWARE = 0x5a0000
 
+# A full flash dump of a board that boots through its own bootloader, as the
+# RTL8332M FE switch does: Realtek's preloader and U-Boot at the start, and in
+# its first image slot not a kernel but a U-Boot standalone application.  The
+# machine then runs that bootloader from the reset vector.
+DUMP_FIRMWARE = 0x300000
+IH_TYPE_STANDALONE = 1
+
+
+def is_bootloader_dump(data):
+    """Whether data is such a dump, to be booted as it is."""
+    if len(data) != FLASH_SIZE or data[:4] == b"\xff" * 4:
+        return False
+    try:
+        img = Image(data[DUMP_FIRMWARE:])
+    except (ValueError, struct.error):
+        return False
+    return img.type == IH_TYPE_STANDALONE
+
+
 # The Teltonika TSW2xx's flash: the same chip, laid out differently.
 TSW_UBOOT_ENV = 0x80000     # "u-boot-env"
 TSW_CONFIG = 0x90000        # "config", the manufacturing data

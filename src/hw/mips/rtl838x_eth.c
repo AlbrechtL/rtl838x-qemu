@@ -254,7 +254,7 @@ static bool rtl838x_eth_tx_frame(RTL838xSwitchState *s, unsigned ring,
 
     if (len >= ETH_ZLEN + ETH_FCS_LEN) {
         len -= ETH_FCS_LEN;
-    } else {
+    } else if (len < ETH_ZLEN) {
         /*
          * Shorter than the wire allows: no room was left for an FCS, and the
          * hardware pads what it was given.  Linux never gets here, it pads
@@ -265,6 +265,11 @@ static bool rtl838x_eth_tx_frame(RTL838xSwitchState *s, unsigned ring,
         memset(frame + len, 0, ETH_ZLEN - len);
         len = ETH_ZLEN;
     }
+    /*
+     * In between, 60 to 63 bytes, is a frame of the minimum length or a
+     * little more with no FCS room either, all of it payload: the bare-metal
+     * SDK's TCP SYN-ACK is one.  It goes out as it is.
+     */
 
     eth_dbg("tx ring %u: %zu bytes, dpm 0x%08x%s\n", ring, len,
             dpm, as_dpm ? "" : " (no tag)");
