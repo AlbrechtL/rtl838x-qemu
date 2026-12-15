@@ -182,6 +182,14 @@
  * data in [31:16].  The PHY address in [6:2] does not matter, the expander
  * is the only thing on that bus.
  */
+/*
+ * GMII_INTF_SEL: JTAG_SEL in [3:2] gives the JTAG pins to the GPIO
+ * controller when it is 2.  Until then they are JTAG's, and some of a
+ * board's GPIO lines with them; see rtl838x_gpio.c.
+ */
+#define SW_GMII_INTF_SEL        0x1000
+#define SW_JTAG_SEL_GPIO        2
+
 #define SW_EXT_GPIO_INDRT_ACCESS 0xa09c
 #define SW_EXT_GPIO_RUN         (1u << 0)
 #define SW_EXT_GPIO_WRITE       (1u << 1)
@@ -217,6 +225,16 @@
 
 #define BMSR_LSTATUS            (1u << 2)
 #define BMSR_ANEGCOMPLETE       (1u << 5)
+
+/*
+ * PHYSR, the RTL8218B's own summary of what the link resolved to, which
+ * current kernels take the speed and duplex from: link, full duplex and
+ * 1000 Mb/s here.  A Fast Ethernet PHY has no such register and reads 0.
+ */
+#define MII_PHYSR               26
+#define PHYSR_LINK              (1u << 2)
+#define PHYSR_DUPLEX            (1u << 3)
+#define PHYSR_SPEED_1000        (2u << 4)
 
 /*
  * Table access engine.  Three command/data window pairs, each multiplexing
@@ -339,6 +357,10 @@ static uint16_t rtl838x_phy_read(RTL838xSwitchState *s, unsigned port,
     if (reg == MII_BMSR && !rtl838x_switch_link_up(s, port)) {
         val &= ~(BMSR_LSTATUS | BMSR_ANEGCOMPLETE);
     }
+    if (reg == MII_PHYSR) {
+        val = !s->fe_phys && rtl838x_switch_link_up(s, port)
+              ? PHYSR_LINK | PHYSR_DUPLEX | PHYSR_SPEED_1000 : 0;
+    }
 
     return val;
 }
@@ -347,6 +369,7 @@ static uint16_t rtl838x_phy_read(RTL838xSwitchState *s, unsigned port,
 static bool rtl838x_phy_reg_ro(RTL838xSwitchState *s, unsigned reg)
 {
     return reg == MII_BMSR || reg == 2 || reg == 3 || reg == MII_LPA ||
+           reg == MII_PHYSR ||
            reg == MII_STAT1000 || reg == 15 ||
            (s->fe_phys && reg == MII_CTRL1000);
 }
@@ -694,6 +717,14 @@ static void rtl838x_switch_write(void *opaque, hwaddr addr, uint64_t val,
 
     case SW_THERMAL_RESULT:
         return;     /* sensor output */
+
+    case SW_GMII_INTF_SEL:
+        s->regs[addr / 4] = val;
+        if (s->gpio) {
+            rtl838x_gpio_set_jtag(s->gpio,
+                                  extract32(val, 2, 2) != SW_JTAG_SEL_GPIO);
+        }
+        return;
 
     case SW_EXT_GPIO_INDRT_ACCESS:
         if ((val & SW_EXT_GPIO_RUN) && s->gpio &&

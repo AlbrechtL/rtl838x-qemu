@@ -149,6 +149,8 @@ struct RTL838xMachineState {
     MachineState parent_obj;
 
     char *flash_model;
+    bool rtl8332m;          /* the RTL8332M FE switch, whatever it boots */
+    uint32_t ext_wdt_ms;    /* its external watchdog's timeout, 0: none */
 };
 
 #define TYPE_RTL838X_MACHINE MACHINE_TYPE_NAME("rtl838x")
@@ -769,7 +771,8 @@ static void rtl838x_init(MachineState *machine)
     uint64_t netgear = 0;           /* the RTL8231's straps, for Netgear's */
     bool allnet = false;
     bool senao = false;             /* an EnGenius / Open Mesh board */
-    bool rtl8332m = false;          /* the RTL8332M FE switch, own bootloader */
+    bool rtl8332m = rms->rtl8332m;  /* the RTL8332M FE switch */
+    bool own_bootloader = false;    /* its flash dump, booted from reset */
     uint32_t flash_slot = 0;
     MACAddr mac;
     MIPSCPU *cpu;
@@ -816,8 +819,9 @@ static void rtl838x_init(MachineState *machine)
             netgear = rtl838x_netgear_straps(be32_at(hdr));
             allnet = flash_slot == RTL838X_FLASH_FIRMWARE_ALLNET;
             senao = flash_slot == RTL838X_FLASH_FIRMWARE_SENAO;
-            rtl8332m = rtl838x_flash_has_bootloader(
+            own_bootloader = rtl838x_flash_has_bootloader(
                 blk_by_legacy_dinfo(flash_dinfo), hdr);
+            rtl8332m |= own_bootloader;
         }
     }
 
@@ -893,7 +897,7 @@ static void rtl838x_init(MachineState *machine)
      */
     flash_model = rms->flash_model ? rms->flash_model
                 : hpe || netgear || senao ? RTL838X_FLASH_TYPE_32M
-                : rtl8332m ? RTL838X_FLASH_TYPE_RTL8332M
+                : own_bootloader ? RTL838X_FLASH_TYPE_RTL8332M
                 : RTL838X_FLASH_TYPE;
     if (!object_class_by_name(flash_model)) {
         error_report("flash-model '%s' is not a flash chip QEMU models",
@@ -967,6 +971,24 @@ static void rtl838x_init(MachineState *machine)
         qdev_prop_set_bit(dev, "rtl8231", true);
         qdev_prop_set_uint64(dev, "rtl8231-straps", RTL838X_RTL8231_ALLNET);
     }
+    if (rms->rtl8332m) {
+        /*
+         * And for a firmware booted without the switch's own bootloader
+         * underneath, as OpenWrt is with -kernel or from the flash: the
+         * JTAG pins its reset button and "reset-mac" line are on, and the
+         * external watchdog, armed from power-on, so here from the moment
+         * the machine hands over -- U-Boot's bootm, on the board.  Neither
+         * is there for the flash dump, whose bootloader has not been run
+         * against them.
+         */
+        qdev_prop_set_uint32(dev, "jtag-lines", RTL838X_GPIO_RTL8332M_JTAG);
+        if (rms->ext_wdt_ms) {
+            qdev_prop_set_int32(dev, "wdt-line", RTL838X_GPIO_RTL8332M_WDT);
+            qdev_prop_set_uint32(dev, "wdt-timeout-ms", rms->ext_wdt_ms);
+        }
+    }
+    /* /machine/gpio, for qom-get of the watchdog's figures */
+    object_property_add_child(OBJECT(machine), "gpio", OBJECT(dev));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, RTL838X_GPIO_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
@@ -1070,7 +1092,7 @@ static void rtl838x_init(MachineState *machine)
 
     if (machine->kernel_filename) {
         reset_info->vector = rtl838x_load_kernel(machine, kernel, kernel_len);
-    } else if (rtl8332m) {
+    } else if (own_bootloader) {
         /* Its bootloader loads the firmware, from the flash, every reset. */
         reset_info->bootloader = true;
     } else if (flash_dinfo) {
@@ -1100,9 +1122,43 @@ static void rtl838x_set_flash_model(Object *obj, const char *value,
     rms->flash_model = g_strdup(value);
 }
 
+static bool rtl838x_get_rtl8332m(Object *obj, Error **errp)
+{
+    return RTL838X_MACHINE(obj)->rtl8332m;
+}
+
+static void rtl838x_set_rtl8332m(Object *obj, bool value, Error **errp)
+{
+    RTL838X_MACHINE(obj)->rtl8332m = value;
+}
+
+static void rtl838x_machine_instance_init(Object *obj)
+{
+    RTL838xMachineState *rms = RTL838X_MACHINE(obj);
+
+    rms->ext_wdt_ms = RTL838X_GPIO_RTL8332M_WDT_MS;
+    object_property_add_uint32_ptr(obj, "ext-watchdog-ms", &rms->ext_wdt_ms,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "ext-watchdog-ms",
+        "with rtl8332m=on, how long the external watchdog on GPIO A1 waits "
+        "for a kick before it resets the machine; 0 for none (default "
+        stringify(RTL838X_GPIO_RTL8332M_WDT_MS) ")");
+}
+
 static void rtl838x_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    /*
+     * The RTL8332M FE switch for a firmware that does not say so itself, as
+     * OpenWrt's for it does not: an RTL8332M with Fast Ethernet PHYs, an
+     * RTL8231, its reset button, the JTAG pins of its GPIO lines and its
+     * external watchdog.  Its flash dump needs no telling.
+     */
+    object_class_property_add_bool(oc, "rtl8332m", rtl838x_get_rtl8332m,
+                                   rtl838x_set_rtl8332m);
+    object_class_property_set_description(oc, "rtl8332m",
+        "be the RTL8332M FE switch, whatever the firmware (default off)");
 
     /*
      * Which chip the 16 MiB flash identifies as.  The two firmwares disagree:
@@ -1140,6 +1196,7 @@ static const TypeInfo rtl838x_machine_types[] = {
         .name          = TYPE_RTL838X_MACHINE,
         .parent        = TYPE_MACHINE,
         .instance_size = sizeof(RTL838xMachineState),
+        .instance_init = rtl838x_machine_instance_init,
         .class_init    = rtl838x_machine_class_init,
     },
 };

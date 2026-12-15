@@ -46,6 +46,19 @@ class Console:
                     "timed out after %ds waiting for %r\n--- last output ---\n%s"
                     % (timeout, pattern, self.buf[-2000:]))
             if self.proc.poll() is not None:
+                # What it said last, a reason to exit among it, is still in
+                # the pipe.
+                while select.select([self.proc.stdout], [], [], 0)[0]:
+                    chunk = os.read(self.proc.stdout.fileno(), 4096)
+                    if not chunk:
+                        break
+                    text = ANSI.sub("", chunk.decode("utf-8", "replace"))
+                    self.buf += text
+                    self.log += text
+                m = rx.search(self.buf)
+                if m:
+                    self.buf = self.buf[m.end():]
+                    return m
                 raise RuntimeError("emulator exited with %d\n--- last output ---\n%s"
                                    % (self.proc.returncode, self.buf[-2000:]))
             if select.select([self.proc.stdout], [], [], min(remaining, 1.0))[0]:
@@ -158,7 +171,14 @@ def main():
     ap.add_argument("--qemu", default="qemu-system-mips")
     ap.add_argument("--timeout", type=int, default=240)
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--icount", type=int, default=None,
+                    help="run with -icount shift=N, a fixed instruction rate")
     args = ap.parse_args()
+
+    # OpenWrt for the RTL8332M FE switch is a board of its own; see there.
+    import test_openwrt_rtl8332m
+    if test_openwrt_rtl8332m.is_rtl8332m_image(args.image):
+        return test_openwrt_rtl8332m.run(args)
 
     # Ports claim the -nic options in order, so lan1 and lan2 get a cable this
     # test can drive, lan3..lan7 get a backend that goes nowhere, and lan8
@@ -167,6 +187,8 @@ def main():
     wires = [Wire(), Wire()]
     argv = [args.qemu, "-M", "rtl838x", "-m", "128", "-nographic", "-no-reboot",
             "-kernel", args.image]
+    if args.icount is not None:
+        argv += ["-icount", "shift=%d" % args.icount]
     for w in wires:
         argv += ["-nic", w.nic_arg]
     for hub in range(3, 8):

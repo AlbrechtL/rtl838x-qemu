@@ -11,6 +11,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/error-report.h"
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "hw/mips/rtl838x.h"
@@ -85,6 +86,11 @@ static void rtl838x_wdt_expire(void *opaque)
 
     s->intr |= RTL838X_WDT_INTR_PHASE2;
     qemu_set_irq(s->irq_phase2, 1);
+    /*
+     * Say so.  Linux reboots through here too, after "reboot: Restarting
+     * system"; without that, it was not asked for.
+     */
+    info_report("rtl838x: the SoC watchdog resets the machine");
     qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
 }
 

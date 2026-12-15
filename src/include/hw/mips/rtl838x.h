@@ -127,6 +127,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(RTL838xGpioState, RTL838X_GPIO)
 /* The RTL8332M FE switch's reset button, line 14 (B6), active low. */
 #define RTL838X_GPIO_RTL8332M_PULLUPS (1u << 22)
 /*
+ * Its lines on JTAG pins, 12 (B4, the "reset-mac" line) and 14 (B6, the
+ * reset button), and its external watchdog, on line 1 (A1).  How long that
+ * one waits is not known; the board reset about 1.25 s into a kernel that
+ * did not kick it, and U-Boot's bootm, the last kick, was a little before.
+ */
+#define RTL838X_GPIO_RTL8332M_JTAG    ((1u << 20) | (1u << 22))
+#define RTL838X_GPIO_RTL8332M_WDT     1
+#define RTL838X_GPIO_RTL8332M_WDT_MS  1300
+/*
  * What the GS108Tv3's RTL8231 pins read as inputs: high, as pulled up,
  * but for the board ID Netgear's firmware reads its model from.  Pins
  * 0..3 are bits 1, 0, 2 and 3 of it: 1 is the GS108Tv3, 3 the GS110TPv3,
@@ -261,6 +270,8 @@ bool rtl838x_gpio_has_rtl8231(RTL838xGpioState *s);
 uint16_t rtl838x_gpio_rtl8231_read(RTL838xGpioState *s, unsigned reg);
 void rtl838x_gpio_rtl8231_write(RTL838xGpioState *s, unsigned reg,
                                 uint16_t val);
+/* And whether the pins of its jtag-lines are JTAG's, as GMII_INTF_SEL says. */
+void rtl838x_gpio_set_jtag(RTL838xGpioState *s, bool jtag);
 
 /* rtl838x_port.c */
 bool rtl838x_port_link_up(RTL838xPortState *p);

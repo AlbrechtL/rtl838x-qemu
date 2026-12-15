@@ -94,6 +94,7 @@ no kernel oops or unhandled faults       PASS
 | ALLNET 2.2.1.2959 ([download](https://www.allnet.de/ftp-downloads/allnet/switches/all-sg8208m/all-sg8208m-version_2.2.1_vmlinux.bix.zip)) | ALLNET ALL-SG8208M | RTL8380M | In the emulator, by `./rtl838x.sh test-stock`; see [ALLNET firmware](#allnet-firmware) |
 | EnGenius EGS7228P 1.00.08 ([download](https://www.engeniustech.com/wp_firmware/EGS7228P%20FWv1.00.08.zip)) | EnGenius EGS7228P | RTL8382M | In the emulator, to its CLI; see [EnGenius firmware](#engenius-firmware) |
 | EnGenius EWS2910P 1.07.34 ([download](https://www.engeniustech.com/wp_firmware/EWS2910P.zip)) | EnGenius EWS2910P | RTL8380M | In the emulator, to its CLI; see [EnGenius firmware](#engenius-firmware) |
+| OpenWrt snapshot, `openwrt-realtek-rtl838x-albrecht_rtl8332m-fe-switch-initramfs-kernel.bin` and its sysupgrade image, built from a branch, not in `images/` | the RTL8332M FE switch | RTL8332M | In the emulator, by `./rtl838x.sh test`; see [OpenWrt on the RTL8332M FE switch](#openwrt-on-the-rtl8332m-fe-switch) |
 | A full 16 MiB flash dump: Realtek preloader, U-Boot 2011.12 and a bare-metal Realtek-SDK firmware (not a download) | an 8-port RTL8332M Fast Ethernet switch | RTL8332M | In the emulator, by `./rtl838x.sh test-stock`; see [RTL8332M FE switch](#rtl8332m-fe-switch) |
 
 Whatever an image was built for, the machine identifies itself as an RTL8380M
@@ -1213,9 +1214,9 @@ OpenWrt passes its tests as before.
 
 * The dump's SYSINFO block has no product ID. The firmware says so on every
   boot and carries on, as it would on the switch the dump came from.
-* The firmware toggles GPIO line A1 all the time, which looks like an
-  external watchdog being kicked. There is none here, so a firmware that
-  stopped kicking would not be reset.
+* The firmware toggles GPIO line A1 all the time, which is the board's
+  external watchdog being kicked. A dump boots without it, as it was tested;
+  `-M rtl838x,rtl8332m=on` arms it, as for OpenWrt below.
 * The LEDs and the fault relay on the RTL8231 drive nothing, and the ATECC608
   secure element on its bit-banged I2C bus is not there; only a debug
   command uses it.
@@ -1224,6 +1225,132 @@ OpenWrt passes its tests as before.
   `boota` would then pick, SSH, SNMP, Modbus TCP, the ring protocols and
   spanning tree against another switch, VLANs beyond the default one, and
   the web interface past its first page.
+
+### OpenWrt on the RTL8332M FE switch
+
+OpenWrt's image for the switch, `albrecht_rtl8332m-fe-switch`, does not
+tell the machine which board it is for, so the machine is told:
+
+```sh
+./rtl838x.sh run -M rtl838x,rtl8332m=on \
+    -kernel openwrt-realtek-rtl838x-albrecht_rtl8332m-fe-switch-initramfs-kernel.bin
+```
+
+That makes it the switch without its bootloader: an RTL8332M with 10/100
+PHYs, an RTL8231 on the auxiliary MDIO bus, the reset button (GPIO 20) and
+the `reset-mac` line (GPIO 22) on pins that are JTAG's until
+`GMII_INTF_SEL` gives them to GPIO, and an external watchdog on GPIO A1.
+The front panel is reversed, lan1 being switch port 15, so the first `-nic`
+is lan8.
+
+`./rtl838x.sh test` recognises the image by the `albrecht,rtl8332m-fe-switch`
+compatible in its device tree and runs `tests/test_openwrt_rtl8332m.py`,
+which wants the sysupgrade image next to the initramfs one: copy both from
+OpenWrt's `bin/targets/realtek/rtl838x/` into `images/`. It builds the
+board's flash (U-Boot's environment at `0xe0000` with a placeholder
+`ethaddr`, the sysinfo block at `0xf0000` with the MAC OpenWrt must use)
+and boots four times: once with `-icount shift=1` to `/init`, which runs the
+CPU at the board's 500 MHz (498.89 BogoMIPS) and so times the boot as the
+board would; then the initramfs image, which is checked and installs the
+sysupgrade image, fetched over lan2; then the flash on its own; and once
+more after a reboot.
+
+```
+$ ./rtl838x.sh test images/openwrt-realtek-rtl838x-albrecht_rtl8332m-fe-switch-initramfs-kernel.bin
+rt-loader and the kernel kick in time    PASS
+rt-loader runs on an RTL8332M            PASS
+reaches the console prompt               PASS
+the kernel finds an RTL8332M             PASS
+the board is albrecht,rtl8332m-fe-switch PASS
+the flash has the board's partitions     PASS
+the GPIO watchdog has its line           PASS
+reset-mac is driven high                 PASS
+the reset button reads released          PASS
+JTAG_SEL gives the JTAG pins to GPIO     PASS
+no failsafe mode                         PASS
+the RTL8231 is there with 37 lines       PASS
+the power inputs read present            PASS
+the ring, fault and rm LEDs exist        PASS
+RTL8231 pins 0..21 are in LED mode       PASS
+no device is left deferred               PASS
+the port LEDs are serial, 2 a port       PASS
+LED0 link/act, LED1 speed, LED2 off      PASS
+the LEDs of ports 8..15 are on           PASS
+lan1..lan8 exist                         PASS
+lan2..lan8 are up                        PASS
+lan1 (switch port 15) has no cable       PASS
+lan8 is port 8, lan1 port 15             PASS
+the ports run at 100 Mb/s                PASS
+full duplex                              PASS
+lan8 supports no gigabit                 PASS
+lan1 advertises no gigabit               PASS
+the switch uses the sysinfo MAC          PASS
+the label MAC is the sysinfo MAC         PASS
+fw_printenv reads U-Boot's environment   PASS
+the guest answers an arp on lan8         PASS
+lan8 to lan7 is switched in hardware     PASS
+no kernel oops or warnings               PASS
+initramfs: the watchdog never fired      PASS
+initramfs: the watchdog is kicked        PASS
+the sysupgrade image is fetched over lan2 PASS
+sysupgrade accepts the image             PASS
+sysupgrade writes the flash              PASS
+and reboots                              PASS
+the flash's uImage boots to a prompt     PASS
+firmware is split into kernel and rootfs PASS
+the overlay is JFFS2 on rootfs_data      PASS
+the switch uses the sysinfo MAC          PASS
+flash: the watchdog never fired          PASS
+flash: the watchdog is kicked            PASS
+reboot restarts the machine              PASS
+and boots from the flash again           PASS
+the configuration survives a reboot      PASS
+after the reboot: the watchdog never fired PASS
+after the reboot: the watchdog is kicked PASS
+```
+
+The external watchdog resets the machine when the level OpenWrt drives on
+its line has not changed for `ext-watchdog-ms`, 1300 by default (`0` takes
+it away), a guess at the board's, and says so on stderr. It also warns of
+every gap longer than half of that. The gpio device is `/machine/gpio`, and
+its read-only properties `wdt-kicks`, `wdt-max-gap-ms` and
+`wdt-max-gap-at-ms` tell the monitor's `qom-get` how close it came;
+`-global rtl838x-gpio.wdt-trace=on` logs every kick that ends a gap of
+50 ms or more. Without `-icount`, the guest's time is the host's, so a busy
+host stretches the gaps: measure the boot with `-icount shift=1`, which,
+however, stalls the machine soon after `/init`, so it is no use past the
+boot.
+
+#### What OpenWrt on the switch needed
+
+* **An RTL8231 that reports ready.** The driver reads the ready code `0x37`
+  in bits 9:4 of `FUNC1` and refuses the chip without it; it also
+  soft-resets it through bit 15 of `PIN_HI_CFG`, which now resets every
+  register and clears itself.
+* **PHYSR.** The PHY driver of the internal PHYs takes speed, duplex and link
+  from register 26, which read zero, so gigabit ports came up at 10 Mb/s.
+  On the GS1900-8 too: that image passes its tests again with it. Fast
+  Ethernet PHYs leave it zero and are read the generic way.
+* **The JTAG pins.** GPIO lines 20 and 22 read low while `JTAG_SEL`, bits
+  3:2 of `GMII_INTF_SEL`, is not 2 (GPIO), as they would on the board, where
+  the reset button on line 20 would then read pressed and start failsafe.
+* **The external watchdog**, so a boot that stops kicking for too long is
+  reset as on the board. An image whose rt-loader does not kick it is reset
+  while rt-loader unpacks the kernel, which is what the board did.
+
+#### What it lacks
+
+* The board's real watchdog timeout and toggle threshold are not known; 1300
+  ms is a guess. A gap of up to about 1 s is normal in the initramfs boot:
+  `rteth_hw_stop()` busy-waits 500 ms when the network is restarted, with
+  the watchdog's toggle period of up to 500 ms on top.
+* Under QEMU the kernel reaches `/init` in about 0.43 s at 500 MHz. The board
+  is slower there, so a kernel that kicks the watchdog only at
+  `late_initcall` would still pass here but not on the board.
+* The 10/100 PHYs' IDs, and what their registers report beyond the generic
+  ones, are a model, not read from the board.
+* Do not put two `-nic`s on the same QEMU hub: the switch bridges them, and
+  the loop's broadcast storm freezes the machine.
 
 ## How the image boots
 
@@ -1362,8 +1489,9 @@ guest sees through the PHY is the backend's.
 * Frames are forwarded at once and in order, with no queues, no shaping and no
   rate limiting, so anything measuring bandwidth or priority measures the host.
 * The RTL8231 GPIO expander on the bit-banged MDIO bus is there only on the
-  Netgear boards and the ALL-SG8208M, with its pins as inputs; elsewhere it
-  is absent, and with it the reset button and the system LED.
+  Netgear boards, the Senao boards, the ALL-SG8208M and the RTL8332M FE
+  switch, with its pins as inputs; elsewhere it is absent, and with it the
+  reset button and the system LED.
 * The machine loads only the first image slot, at `0x260000`, `0xa0000`,
   `0x300000` or `0x2a0000`; `bootpartition` in the U-Boot environment is not consulted. HPE's
   BootWare is not emulated at all. Only a flash that carries its own
