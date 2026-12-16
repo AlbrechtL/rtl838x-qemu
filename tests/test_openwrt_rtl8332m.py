@@ -351,6 +351,12 @@ def initramfs(args, flash, sysupgrade, tests):
         tests.append(check("lan8 supports no gigabit",
                            "100baseT/Full" in modes and "1000baseT" not in modes,
                            modes))
+        # lan8's PHY, at SMI address 8; DSA ports have no phydev link.
+        driver = con.run(
+            "readlink /sys/bus/mdio_bus/devices/realtek-mdio-0:08/driver").strip()
+        tests.append(check("lan8's PHY binds as the RTL8208L (internal)",
+                           driver.endswith("Realtek RTL8208L (internal)"),
+                           driver))
         modes = con.run("ethtool lan1")
         tests.append(check("lan1 advertises no gigabit",
                            "100baseT/Full" in modes and "1000baseT" not in modes,
